@@ -18,6 +18,12 @@ Requires Node.js 24 or later.
 
 Upgrading from V1? See the [migration guide](./MIGRATING.md).
 
+## Demo
+
+<img src="./media/demo.gif" alt="Combining size, ext and like predicates with FileHound" width="600"/>
+
+For runnable versions, see the [examples](./examples).
+
 ## Usage
 
 The example below prints all of the files in a directory that have the `.json` file extension:
