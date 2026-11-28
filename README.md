@@ -20,7 +20,7 @@ Upgrading from V1? See the [migration guide](./MIGRATING.md).
 
 ## Demo
 
-<img src="./media/demo.gif" alt="Combining size, ext and like predicates with FileHound" width="600"/>
+<img src="./media/demo.gif" alt="Combining size, ext and like predicates with FileHound"/>
 
 For runnable versions, see the [examples](./examples).
 
