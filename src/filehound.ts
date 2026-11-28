@@ -235,7 +235,7 @@ export class FileHound<T = string> extends EventEmitter {
     this.#throwIfQueryLocked();
 
     if (depth < 0 || !Number.isSafeInteger(depth)) {
-      throw new RangeError('Depth must be a positive integer');
+      throw new RangeError('Depth must be a non-negative integer');
     }
 
     this.#maxDepth = depth;
