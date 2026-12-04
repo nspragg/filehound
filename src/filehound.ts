@@ -35,6 +35,17 @@ export type FileWithStats = {
 };
 
 /**
+ * The payload of a `skip` event: a directory below a search path that
+ * couldn't be read, so wasn't searched.
+ */
+export type SkipEvent = {
+  /** the path of the directory, as it would be returned as a match */
+  path: string;
+  /** why it couldn't be read: an `EACCES`, `EPERM` or `ENOENT` error */
+  error: NodeJS.ErrnoException;
+};
+
+/**
  * A fluent query for searching the file system.
  *
  * @typeParam T - the type of each match: a path, or a {@link FileWithStats}
@@ -44,6 +55,11 @@ export type FileWithStats = {
  * Configure a query by chaining methods, then run it with {@link FileHound.find}
  * or {@link FileHound.findSync}. Once a search has started the query is locked
  * and can no longer be modified.
+ *
+ * A directory below a search path that can't be read, such as one without
+ * permission or one deleted during the search, is skipped, and the search
+ * carries on. Each is reported with a `skip` event, whose payload is a
+ * {@link SkipEvent}. A search path that can't be read fails the search.
  *
  * @example
  * ```ts
@@ -375,8 +391,9 @@ export class FileHound<T = string> extends EventEmitter {
    * the fulfilment value is an array of all matching files
    *
    * @remarks
-   * Emits a `match` event for each matching file, an `error` event if the
-   * search fails or is aborted and an `end` event when the search completes.
+   * Emits a `match` event for each matching file, a `skip` event for each
+   * directory that couldn't be read, an `error` event if the search fails or
+   * is aborted and an `end` event when the search completes.
    *
    * @example
    * ```ts
@@ -426,10 +443,11 @@ export class FileHound<T = string> extends EventEmitter {
    * can be read without holding every match in memory. Breaking out of the
    * loop stops the search.
    *
-   * Emits a `match` event as each match is returned, an `error` event if the
-   * search fails or is aborted and an `end` event when the search finishes:
-   * when every match has been returned, the search fails or is aborted, or
-   * the loop is left early.
+   * Emits a `match` event as each match is returned, a `skip` event for each
+   * directory that couldn't be read, an `error` event if the search fails or
+   * is aborted and an `end` event when the search finishes: when every match
+   * has been returned, the search fails or is aborted, or the loop is left
+   * early.
    *
    * @param options - a signal to stop the search
    * @returns an async iterator of matches
@@ -453,7 +471,8 @@ export class FileHound<T = string> extends EventEmitter {
 
   /**
    * Synchronously executes a file search. Once called, the query is
-   * locked and can no longer be modified. No events are emitted.
+   * locked and can no longer be modified. Only `skip` events are emitted,
+   * one for each directory that couldn't be read.
    *
    * @returns an array of all matching files
    * @example
@@ -578,7 +597,8 @@ export class FileHound<T = string> extends EventEmitter {
       maxDepth: this.#maxDepth,
       fileTypes: this.#types,
       skipDirectories: this.#skipDirectories,
-      signal
+      signal,
+      onSkip: (dir, error) => this.emit('skip', {path: dir, error} satisfies SkipEvent)
     };
   }
 }

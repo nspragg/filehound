@@ -1,4 +1,4 @@
-export {FileHound, type FileWithStats, type SearchOptions} from './filehound.js';
+export {FileHound, type FileWithStats, type SearchOptions, type SkipEvent} from './filehound.js';
 export {FileType} from './filetype.js';
 export type {FileView} from './file.js';
 export {

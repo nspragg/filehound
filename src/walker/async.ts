@@ -226,6 +226,19 @@ function visitChild(child: File, walk: AsyncWalk, depth: number): Visited {
   return visited instanceof Promise ? prefetch(visited) : visited;
 }
 
+// A directory below the search path that can't be read is skipped. Reads
+// fail ahead of the walk, but are only reported once the walk reaches them, so
+// skips are reported in walk order and not for directories never reached.
+async function readChildren(dir: File, children: Promise<File[]>, walk: AsyncWalk): Promise<File[]> {
+  try {
+    return await walk.abortable(children);
+  } catch (error) {
+    walk.throwIfAborted();
+    walk.skip(dir, error);
+    return [];
+  }
+}
+
 // Matches are yielded in batches, in walk order: an entry, then everything
 // below it, then its next sibling, with siblings in name order. A batch is
 // yielded before walking down, so matches arrive as they are found.
@@ -251,7 +264,7 @@ async function* walkChildren(children: File[], walk: AsyncWalk, depth: number): 
         walk.throwIfAborted();
         matches = [];
       }
-      yield* walkChildren(await walk.abortable(visit.children), walk, depth + 1);
+      yield* walkChildren(await readChildren(children[next], visit.children, walk), walk, depth + 1);
     }
   }
   if (matches.length > 0) {
@@ -275,7 +288,9 @@ export async function* walkAsync(
   }
   assertDirectory(dir, stats);
 
-  // The root is never a match, only the place to search, so the walk starts at its children
+  // The root is never a match, only the place to search, so the walk starts
+  // at its children. Unlike the directories below it, it isn't skipped if it
+  // can't be read.
   const walk = new AsyncWalk(matcher, opts);
   yield* walkChildren(await walk.abortable(walk.read(root, 0)), walk, 1);
 }

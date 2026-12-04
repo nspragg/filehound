@@ -2196,7 +2196,7 @@ describe('FileHound', async () => {
             });
         }
 
-        it('rejects, without an unhandled rejection, when a directory read ahead cannot be read', async function () {
+        it('skips, without an unhandled rejection, a directory read ahead that cannot be read', async function () {
             // Root ignores permissions, and Windows has no unreadable mode
             if (process.getuid?.() === 0 || process.platform === 'win32') {
                 this.skip();
@@ -2206,23 +2206,151 @@ describe('FileHound', async () => {
             const locked = inTmp('c', 'd29');
             fs.chmodSync(locked, 0o000);
             try {
-                // Leaving early, before reaching the unreadable directory
-                for await (const file of FileHound.create().paths(tmpDir).iterate()) {
+                // Leaving early, before reaching the unreadable directory,
+                // so its failed read is never reported
+                const early = sinon.spy();
+                for await (const file of FileHound.create().paths(tmpDir).on('skip', early).iterate()) {
                     assert.ok(file);
                     break;
                 }
-                try {
-                    await FileHound.create().paths(tmpDir).find();
-                    assert.fail('Expected to reject!');
-                } catch (err) {
-                    assert.equal((err as NodeJS.ErrnoException).code, 'EACCES');
-                }
+                sinon.assert.notCalled(early);
+
+                const skip = sinon.spy();
+                const files = await FileHound.create().paths(tmpDir).on('skip', skip).find();
+
+                assert.deepEqual(files, FileHound.create().paths(tmpDir).findSync());
+                assert.notInclude(files, path.join(locked, 'f0.json'));
+                // Once itself, and once through b/link, which links to c
+                sinon.assert.calledTwice(skip);
+                sinon.assert.calledWithMatch(skip, {path: locked, error: {code: 'EACCES'}});
+                sinon.assert.calledWithMatch(skip, {path: inTmp('b', 'link', 'd29'), error: {code: 'EACCES'}});
                 await new Promise(resolve => setTimeout(resolve, 50));
                 sinon.assert.notCalled(unhandled);
             } finally {
                 fs.chmodSync(locked, 0o755);
                 process.off('unhandledRejection', unhandled);
             }
+        });
+    });
+
+    describe('unreadable directories', () => {
+        let tmpDir: string;
+
+        function inTmp(...names: string[]): string {
+            return path.join(tmpDir, ...names);
+        }
+
+        beforeEach(function () {
+            // Root ignores permissions, and Windows has no unreadable mode
+            if (process.getuid?.() === 0 || process.platform === 'win32') {
+                this.skip();
+            }
+            tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'filehound-'));
+            for (const dir of ['a', 'b', 'c']) {
+                fs.mkdirSync(inTmp(dir));
+                fs.writeFileSync(inTmp(dir, 'x.txt'), '');
+            }
+            fs.mkdirSync(inTmp('b', 'nested'));
+            fs.writeFileSync(inTmp('b', 'nested', 'y.txt'), '');
+            fs.chmodSync(inTmp('b'), 0o000);
+        });
+
+        afterEach(() => {
+            if (tmpDir) {
+                fs.chmodSync(tmpDir, 0o755);
+                for (const dir of ['a', 'b', 'c']) {
+                    // One test deletes b
+                    if (fs.existsSync(inTmp(dir))) {
+                        fs.chmodSync(inTmp(dir), 0o755);
+                    }
+                }
+                fs.rmSync(tmpDir, {recursive: true, force: true});
+            }
+        });
+
+        const searches: Record<string, (fh: FileHound) => Promise<string[]> | string[]> = {
+            'find': async fh => fh.find(),
+            'iterate': async fh => collect(fh.iterate()),
+            'findSync': fh => fh.findSync()
+        };
+
+        for (const [name, search] of Object.entries(searches)) {
+            describe(`.${name}`, () => {
+                it('returns the files it can read', async () => {
+                    const files = await search(FileHound.create().paths(tmpDir));
+
+                    assert.deepEqual(files, [inTmp('a', 'x.txt'), inTmp('c', 'x.txt')]);
+                });
+
+                it('emits a skip event for a directory it cannot read', async () => {
+                    const skip = sinon.spy();
+
+                    await search(FileHound.create().paths(tmpDir).on('skip', skip));
+
+                    sinon.assert.calledOnce(skip);
+                    const [event] = skip.firstCall.args;
+                    assert.equal(event.path, inTmp('b'));
+                    assert.equal(event.error.code, 'EACCES');
+                });
+
+                it('emits skip events in walk order', async () => {
+                    fs.chmodSync(inTmp('a'), 0o000);
+                    fs.chmodSync(inTmp('c'), 0o000);
+                    const skipped: string[] = [];
+
+                    await search(FileHound.create().paths(tmpDir).on('skip', (event: {path: string}) => skipped.push(event.path)));
+
+                    assert.deepEqual(skipped, [inTmp('a'), inTmp('b'), inTmp('c')]);
+                });
+
+                it('still returns a directory it cannot read', async () => {
+                    const dirs = await search(FileHound.create().paths(tmpDir).type(FileType.DIRECTORY));
+
+                    assert.deepEqual(dirs, [inTmp('a'), inTmp('b'), inTmp('c')]);
+                });
+
+                it('does not report a directory it was not going to walk', async () => {
+                    const skip = sinon.spy();
+
+                    await search(FileHound.create().paths(tmpDir).depth(0).on('skip', skip));
+                    await search(FileHound.create().paths(tmpDir).skipDirectories('b').on('skip', skip));
+
+                    sinon.assert.notCalled(skip);
+                });
+
+                it('fails when a search path cannot be read', async () => {
+                    fs.chmodSync(tmpDir, 0o000);
+                    try {
+                        await search(FileHound.create().paths(tmpDir));
+                    } catch (err) {
+                        return assert.equal((err as NodeJS.ErrnoException).code, 'EACCES');
+                    }
+                    assert.fail('Expected to throw!');
+                });
+            });
+        }
+
+        it('skips a directory deleted during the search', () => {
+            fs.chmodSync(inTmp('b'), 0o755);
+            const skip = sinon.spy();
+            // A directory is matched before it's read, so deleting it here
+            // removes it from under the walk
+            const deleting = applyFilterSync((file) => {
+                if (file.getName() === inTmp('b')) {
+                    fs.rmSync(inTmp('b'), {recursive: true});
+                }
+                return true;
+            });
+
+            const files = FileHound.create()
+                .paths(tmpDir)
+                .type(FileType.DIRECTORY, FileType.REGULAR)
+                .match(deleting)
+                .on('skip', skip)
+                .findSync();
+
+            assert.deepEqual(files, [inTmp('a'), inTmp('a', 'x.txt'), inTmp('b'), inTmp('c'), inTmp('c', 'x.txt')]);
+            sinon.assert.calledOnceWithMatch(skip, {path: inTmp('b'), error: {code: 'ENOENT'}});
         });
     });
 
