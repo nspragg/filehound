@@ -41,14 +41,23 @@ function visitTyped(file: File, type: EntryType, walk: Walk, depth: number, matc
   }
 
   if (type === EntryType.DIRECTORY && walk.canDescend(depth)) {
-    visitChildren(file, walk, depth + 1, matches);
+    visitChildren(readChildren(file, walk), walk, depth + 1, matches);
   }
   return matches;
 }
 
+function readChildren(dir: File, walk: Walk): File[] {
+  try {
+    return getChildrenSync(dir);
+  } catch (error) {
+    walk.skip(dir, error);
+    return [];
+  }
+}
+
 // Children always have a dirent, so only links lack a known kind
-function visitChildren(dir: File, walk: Walk, depth: number, matches: File[]): File[] {
-  for (const child of getChildrenSync(dir).sort(byName)) {
+function visitChildren(children: File[], walk: Walk, depth: number, matches: File[]): File[] {
+  for (const child of children.sort(byName)) {
     const kind = getKnownKind(child);
     if (kind) {
       visitTyped(child, typeOf(kind), walk, depth, matches);
@@ -69,6 +78,8 @@ export function walkSync(dir: string, matcher: FilePredicate, opts: WalkOptions)
   }
   assertDirectory(dir, stats);
 
-  // The root is never a match, only the place to search, so the walk starts at its children
-  return visitChildren(root, new Walk(matcher, opts), 1, []);
+  // The root is never a match, only the place to search, so the walk starts
+  // at its children. Unlike the directories below it, it isn't skipped if it
+  // can't be read.
+  return visitChildren(getChildrenSync(root), new Walk(matcher, opts), 1, []);
 }

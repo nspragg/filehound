@@ -13,7 +13,19 @@ export type WalkOptions = {
     skipDirectories: readonly string[];
     // Only the async walk can be stopped
     signal?: AbortSignal;
+    // Called, in walk order, for each directory below the search path that
+    // couldn't be read and so wasn't walked
+    onSkip?: (dir: string, error: NodeJS.ErrnoException) => void;
 };
+
+// Directories below the search path that can't be read, or that went away
+// during the walk, are skipped like find(1) does, rather than failing the
+// whole search. The search path itself is never skipped.
+const SKIPPABLE = new Set(['EACCES', 'EPERM', 'ENOENT']);
+
+export function isSkippable(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && SKIPPABLE.has((error as NodeJS.ErrnoException).code ?? '');
+}
 
 // Every entry has one. FileType is the public subset; anything else, such as a
 // socket or FIFO, is OTHER and never matched.
@@ -49,6 +61,14 @@ export class Walk {
 
   get ignoreSymlinks(): boolean {
     return this.#opts.ignoreSymlinks;
+  }
+
+  // Rethrows anything but an unreadable directory
+  skip(dir: File, error: unknown): void {
+    if (!isSkippable(error)) {
+      throw error;
+    }
+    this.#opts.onSkip?.(dir.getName(), error);
   }
 
   isCandidate(file: File, type: EntryType): boolean {

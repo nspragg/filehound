@@ -64,6 +64,21 @@ for await (const file of query.iterate()) {
 }
 ```
 
+### Directories that can't be read
+
+When the search comes to a directory it can't read, for example one without permission or one deleted during the search, it skips that directory and carries on, like `find`. To find out which directories were skipped, listen for the `skip` event. It's emitted by `find()`, `iterate()` and `findSync()`:
+
+```js
+import { FileHound } from 'filehound';
+
+const files = await FileHound.create()
+  .paths('/some/dir')
+  .on('skip', ({ path, error }) => console.warn(`Skipped ${path}: ${error.code}`))
+  .find();
+```
+
+The handler can pass the event on to any logger. A search path that can't be read still fails the search.
+
 ## Documentation
 For more examples and API details, see [API documentation](https://nspragg.github.io/filehound/)
 
